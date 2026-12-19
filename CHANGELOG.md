@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1
+
+- Updated the Thunderstore description. Gameplay is unchanged.
+
 ## 0.6.0
 
 - LL walks a repeating circuit of distant facility checkpoints. It retries blocked paths before skipping a checkpoint for one lap.

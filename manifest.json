@@ -1,6 +1,6 @@
 {
   "name": "LegendaryLovers",
-  "version_number": "0.6.0",
+  "version_number": "0.6.1",
   "website_url": "https://github.com/Nayef06/LegendaryLovers",
   "description": "dont stay too close to this legendary stand...",
   "dependencies": ["BepInEx-BepInExPack-5.4.2305"]
