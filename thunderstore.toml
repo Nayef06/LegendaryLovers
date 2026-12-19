@@ -8,7 +8,7 @@ repository = "https://thunderstore.io"
 namespace = "LegendaryLovers"
 name = "LegendaryLovers"
 versionNumber = "0.6.0"
-description = "A rare armored enemy patrols the facility. Stay too close and it summons a relentless pursuer."
+description = "dont stay too close to this legendary stand..."
 websiteUrl = "https://github.com/Nayef06/LegendaryLovers"
 containsNsfwContent = false
 
