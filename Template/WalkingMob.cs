@@ -1,22 +1,28 @@
+using System.Collections;
 using System.Collections.Generic;
 using GameNetcodeStuff;
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.AI;
 
 namespace LegendaryLovers;
 
+internal enum HitPenalty { Teleport, Lightning }
+
 internal sealed class WalkingMob : EnemyAI
 {
     [SerializeField] private Transform[] bones;
+    internal HitPenalty Penalty;
 
     // Standing PlayerControllerB dimensions. The mesh has its own scale.
     internal const float BodyHeight = 2.5f;
     private const float BodyRadius = 0.4f;
     private const float GroundOffset = 0.015f;
     private const float StepUp = 0.40f;
+    private const float HeightAboveShip = 300f;
     // Same land routes as a Bracken, excluding crawl spaces, overhead areas and water.
     private const int PatrolMask = 9951;
-    private static readonly int WorldMask = LayerMask.GetMask("Default", "Room", "Colliders", "Terrain");
+    internal static readonly int WorldMask = LayerMask.GetMask("Default", "Room", "Colliders", "Terrain");
 
     private Vector3 previousPosition;
     private float walkedDistance;
@@ -90,6 +96,13 @@ internal sealed class WalkingMob : EnemyAI
     public override void Awake() { }
     public override void Start() { }
 
+    // Include the host's choice in the spawn data, including for late joiners.
+    protected override void OnSynchronize<T>(ref BufferSerializer<T> serializer)
+    {
+        base.OnSynchronize(ref serializer);
+        serializer.SerializeValue(ref Penalty);
+    }
+
     public override void OnNetworkSpawn()
     {
         thisNetworkObject = NetworkObject;
@@ -113,6 +126,88 @@ internal sealed class WalkingMob : EnemyAI
     public override void OnNetworkDespawn()
     {
         ProximityStatic.Instance?.Detach(this);
+    }
+
+    public override void HitEnemy(int force = 1, PlayerControllerB playerWhoHit = null,
+        bool playHitSFX = false, int hitID = -1)
+    {
+        if (!IsSpawned || force <= 0 || playerWhoHit == null || !playerWhoHit.isPlayerControlled ||
+            playerWhoHit.isPlayerDead)
+            return;
+
+        var ship = StartOfRound.Instance;
+        if (ship == null)
+            return;
+
+        // EnemyAI calls HitEnemy locally for the attacker and relays it to other clients.
+        if (Penalty == HitPenalty.Lightning)
+        {
+            ship.StartCoroutine(StrikeAttacker(playerWhoHit));
+            return;
+        }
+
+        if (ship.middleOfShipNode == null)
+            return;
+
+        Vector3 destination = ship.middleOfShipNode.position + Vector3.up * HeightAboveShip;
+        playerWhoHit.isInsideFactory = false;
+        playerWhoHit.isInElevator = false;
+        playerWhoHit.isInHangarShipRoom = false;
+        playerWhoHit.velocityLastFrame = Vector3.zero;
+        playerWhoHit.fallValue = playerWhoHit.fallValueUncapped = 0f;
+        playerWhoHit.TeleportPlayer(destination);
+
+        // Keep the attacker's inventory and switch it to the outdoor area.
+        playerWhoHit.SetAllItemsInElevator(inShipRoom: false, inElevator: false);
+        foreach (var item in playerWhoHit.ItemSlots)
+            if (item != null)
+                item.isInFactory = false;
+        if (playerWhoHit.ItemOnlySlot != null)
+            playerWhoHit.ItemOnlySlot.isInFactory = false;
+
+        // Use the same outdoor preset as the game's spectator camera.
+        var presets = FindFirstObjectByType<AudioReverbPresets>();
+        if (presets != null && presets.audioPresets.Length > 3 && presets.audioPresets[3] != null)
+            presets.audioPresets[3].ChangeAudioReverbForPlayer(playerWhoHit);
+    }
+
+    private static IEnumerator StrikeAttacker(PlayerControllerB player)
+    {
+        Vector3 impact = player.transform.position + Vector3.up * 0.5f;
+        // Clone just the bolt. Normal storm strikes can hit roofs, damage nearby
+        // players and interrupt the weather's current target.
+        var storm = FindFirstObjectByType<StormyWeather>(FindObjectsInactive.Include);
+        var bolt = storm != null && storm.targetedThunder != null ? Instantiate(storm.targetedThunder) : null;
+        if (bolt != null)
+        {
+            bolt.Camera = StartOfRound.Instance.activeCamera;
+            bolt.UseWorldSpace = true;
+            bolt.ManualMode = true;
+            bolt.AutomaticModeSeconds = 0f;
+            bolt.EndVariance = Vector3.zero;
+            bolt.enabled = true;
+            bolt.gameObject.SetActive(true);
+            Destroy(bolt.gameObject, 2f);
+        }
+
+        // Let the renderer initialize and the hit RPC go out before the death RPC.
+        yield return null;
+        if (player != null && player.IsOwner && player.isPlayerControlled && !player.isPlayerDead)
+            player.KillPlayer(Vector3.zero, spawnBody: true, CauseOfDeath.Electrocution, deathAnimation: 3);
+
+        if (bolt != null)
+            bolt.Trigger(impact + Vector3.up * 80f, impact);
+        if (storm == null)
+            yield break;
+        if (storm.explosionEffectParticle != null)
+        {
+            var flash = Instantiate(storm.explosionEffectParticle, impact, Quaternion.identity);
+            flash.gameObject.SetActive(true);
+            flash.Play();
+            Destroy(flash.gameObject, 3f);
+        }
+        if (storm.strikeSFX != null && storm.strikeSFX.Length > 0)
+            AudioSource.PlayClipAtPoint(storm.strikeSFX[Random.Range(0, storm.strikeSFX.Length)], impact);
     }
 
     internal bool ContainsPlayer(PlayerControllerB player)

@@ -7,7 +7,7 @@ repository = "https://thunderstore.io"
 [package]
 namespace = "Nayef"
 name = "LegendaryLovers"
-versionNumber = "0.6.1"
+versionNumber = "0.8.0"
 description = "dont stay too close to this legendary stand..."
 websiteUrl = "https://github.com/Nayef06/LegendaryLovers"
 containsNsfwContent = false

@@ -1,3 +1,4 @@
+using BepInEx.Configuration;
 using UnityEngine;
 
 namespace LegendaryLovers;
@@ -11,6 +12,8 @@ internal sealed class ProximityStatic : MonoBehaviour
     private readonly System.Random random = new();
     private readonly Color32[] pixels = new Color32[TextureSize * TextureSize];
     private WalkingMob mob;
+    private ConfigEntry<bool> showNeonWords;
+    private ProximityWords words;
     private Texture2D noiseTexture;
     private AudioClip noiseClip;
     private AudioSource audioSource;
@@ -33,10 +36,17 @@ internal sealed class ProximityStatic : MonoBehaviour
         audioSource.volume = 0f;
     }
 
+    internal void Configure(ConfigFile config)
+    {
+        showNeonWords = config.Bind("Visuals", "ShowNeonWords", false,
+            "Leave a floating neon YOU! near LL every 0.5 seconds while in range. Only affects your view.");
+    }
+
     internal void Attach(WalkingMob value)
     {
         mob = value;
         exposureSeconds = 0f;
+        words?.Reset();
     }
 
     internal void Detach(WalkingMob value)
@@ -45,11 +55,7 @@ internal sealed class ProximityStatic : MonoBehaviour
             return;
         mob = null;
         exposureSeconds = 0f;
-    }
-
-    internal void StopStatic()
-    {
-        mob = null;
+        words?.Reset();
         audioEnvelope = audioLevel = 0f;
         audioSource.Stop();
     }
@@ -65,6 +71,17 @@ internal sealed class ProximityStatic : MonoBehaviour
         intensity = Mathf.MoveTowards(intensity, target, Time.unscaledDeltaTime * 2.6f);
 
         UpdateAudio(inside, strength);
+        if (showNeonWords.Value)
+        {
+            if (inside)
+                words ??= new ProximityWords(transform);
+            words?.Update(inside ? mob : null, player?.gameplayCamera, exposureSeconds, Time.unscaledDeltaTime);
+        }
+        else if (words != null)
+        {
+            words.Dispose();
+            words = null;
+        }
 
         if (intensity > 0f && Time.unscaledTime >= nextNoiseUpdate)
         {
@@ -143,6 +160,7 @@ internal sealed class ProximityStatic : MonoBehaviour
     {
         if (Instance == this)
             Instance = null;
+        words?.Dispose();
         if (audioSource != null)
             Destroy(audioSource);
         if (noiseTexture != null)

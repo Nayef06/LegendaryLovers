@@ -2,7 +2,7 @@ using BepInEx;
 
 namespace LegendaryLovers;
 
-[BepInPlugin(Plugin.Id, "LEGENDARY LOVERS", "0.6.1")]
+[BepInPlugin(Plugin.Id, "LEGENDARY LOVERS", "0.8.0")]
 public sealed class Plugin : BaseUnityPlugin
 {
     internal const string Id = "legendarylovers.aurel";

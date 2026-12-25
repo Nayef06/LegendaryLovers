@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.8.0
+
+- New profiles default to `OnHit = Lightning` and keep manual spawning disabled with `Toggle key = None`. Existing profiles keep their saved settings.
+
+## 0.7.3
+
+- Hitting LL now sends the attacker 300 meters above the ship by default.
+- Hosts can set `OnHit = Lightning` under `[Retaliation]` to electrocute only the attacker, even indoors or in clear weather.
+
+## 0.7.2
+
+- Hitting LL teleports the attacker 1,000 meters above the center of the ship. LL keeps patrolling.
+
+## 0.7.1
+
+- An LL Butler's theme stops when it dies or despawns, unless another Butler is still using the music.
+
+## 0.7.0
+
+- LL can now send an adult Maneater, Butler, Masked, enraged Hoarding Bug, Bunker Spider or Feiopar. The Nutcracker and four other existing pursuers remain in the pool.
+- Hosts can set `Summon` under `[Chase]` to choose any of the 11 pursuers. The default `Random` favors easier kills.
+- Pursuers keep animating out of sight and can finish a kill before disappearing.
+- Pursuers use their previous landing spot to return through the main entrance, avoiding paths to the floor below raised doors.
+
+## 0.6.8
+
+- The manual spawn key defaults to `None` on new profiles. Existing key bindings are preserved and remain editable under `[Preview]`.
+
+## 0.6.7
+
+- Each neon **YOU!** floats where it appeared, leaving a trail as LL moves through the facility.
+
+## 0.6.6
+
+- Neon **YOU!** signs are off by default. Enable `ShowNeonWords` under `[Visuals]` to see one every 0.5 seconds while in range.
+
+## 0.6.5
+
+- Smaller neon **YOU!** signs appear in random spots around LL, one per second throughout the countdown.
+
+## 0.6.4
+
+- Four white neon **YOU!** signs light up around LL over each player's 10-second countdown and fade out when they leave the radius.
+
+## 0.6.3
+
+- LL now summons a Thumper 40% of the time, Bracken 25%, Coil-Head 20%, Nutcracker 10% and Jester 5%.
+
+## 0.6.2
+
+- LL's summon vanishes in Gift Box smoke when the player who triggered LL dies from any cause. It disappears quietly if they disconnect.
+- Summons stay focused on that player. Teammates can still get hurt on contact or in the line of fire.
+
 ## 0.6.1
 
 - Updated the Thunderstore description. Gameplay is unchanged.

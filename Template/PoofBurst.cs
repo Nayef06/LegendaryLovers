@@ -9,7 +9,6 @@ internal sealed class PoofBurst : NetworkBehaviour
 
     public override void OnNetworkSpawn()
     {
-        ProximityStatic.Instance?.StopStatic();
         PlayGiftPoof();
         expiresAt = Time.unscaledTime + 2f;
     }

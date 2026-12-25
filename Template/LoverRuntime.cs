@@ -19,6 +19,7 @@ internal sealed class LoverRuntime : MonoBehaviour
     private const uint PoofPrefabHash = 0xE6B730FC;
     private static NetworkObject poofPrefab;
     private ConfigEntry<Key> spawnKey;
+    private ConfigEntry<HitPenalty> hitPenalty;
     private NetworkManager registeredManager;
     private GameObject staging;
     private EnemyType mobType;
@@ -46,13 +47,19 @@ internal sealed class LoverRuntime : MonoBehaviour
     private void Configure(ConfigFile config, ManualLogSource logger)
     {
         log = logger;
-        gameObject.AddComponent<ProximityStatic>();
+        gameObject.AddComponent<ProximityStatic>().Configure(config);
         gameObject.AddComponent<PursuitAudio>();
+        Pursuit.Configure(config);
+        hitPenalty = config.Bind("Retaliation", "OnHit", HitPenalty.Lightning,
+            "Host only. Teleport sends the attacker 300 meters above the ship. Lightning strikes only the attacker and kills them on the spot. Applies when LL spawns.");
         var harmony = new Harmony(Plugin.Id);
         harmony.PatchAll(typeof(PursuitStates));
         harmony.PatchAll(typeof(PursuitNavigation));
-        spawnKey = config.Bind("Preview", "Toggle key", Key.F8, $"Host key to place or remove {MobName}.");
-        log.LogInfo($"{MobName} loaded. Host a lobby and press {spawnKey.Value} to place or remove the mob.");
+        spawnKey = config.Bind("Preview", "Toggle key", Key.None,
+            $"Host key to place or remove {MobName}. Set to None to disable manual placement.");
+        log.LogInfo(spawnKey.Value == Key.None
+            ? $"{MobName} loaded. Manual placement is disabled."
+            : $"{MobName} loaded. Host a lobby and press {spawnKey.Value} to place or remove the mob.");
     }
 
     private void Update()
@@ -136,7 +143,9 @@ internal sealed class LoverRuntime : MonoBehaviour
     {
         dailySpawn.Consume();
         var instance = Instantiate(mobType.enemyPrefab, point, facing);
-        instance.GetComponent<WalkingMob>().isOutside = outside;
+        var walker = instance.GetComponent<WalkingMob>();
+        walker.isOutside = outside;
+        walker.Penalty = hitPenalty.Value;
         placedMob = instance.GetComponent<NetworkObject>();
         placedMob.Spawn(destroyWithScene: true);
         log.LogInfo($"Spawned {MobName} #{placedMob.NetworkObjectId} at {point}.");

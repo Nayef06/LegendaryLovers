@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using HarmonyLib;
 using UnityEngine;
 
 namespace LegendaryLovers;
@@ -6,6 +7,8 @@ namespace LegendaryLovers;
 internal sealed class PursuitAudio : MonoBehaviour
 {
     internal static PursuitAudio Instance { get; private set; }
+    private static readonly AccessTools.FieldRef<ButlerEnemyAI, bool> StartedMurderMusic =
+        AccessTools.FieldRefAccess<ButlerEnemyAI, bool>("startedMurderMusic");
 
     private readonly List<EnemyAI> pursuers = new();
     private readonly HashSet<AudioSource> muted = new();
@@ -130,6 +133,28 @@ internal sealed class PursuitAudio : MonoBehaviour
             else if (enemy is CadaverGrowthAI growth)
                 Mute(growth.bloomMusic);
         }
+    }
+
+    internal static void StopButlerTheme(ButlerEnemyAI butler)
+    {
+        // All Butlers play through the first Butler's detached music source.
+        // Vanilla death only stops the dying Butler's own ambience2.
+        var theme = ButlerEnemyAI.murderMusicAudio;
+        var round = RoundManager.Instance;
+        if (theme == null || round == null || !StartedMurderMusic(butler))
+            return;
+
+        foreach (var enemy in round.SpawnedEnemies)
+        {
+            if (enemy is ButlerEnemyAI other && other != null && other != butler &&
+                other.IsSpawned && !other.isEnemyDead && other.currentBehaviourStateIndex == 2 &&
+                StartedMurderMusic(other))
+                return;
+        }
+
+        theme.Stop();
+        theme.volume = ButlerEnemyAI.murderMusicVolume = 0f;
+        ButlerEnemyAI.increaseMurderMusicVolume = false;
     }
 
     private void Mute(AudioSource source)

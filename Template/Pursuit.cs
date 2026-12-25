@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+using BepInEx.Configuration;
 using GameNetcodeStuff;
+using HarmonyLib;
 using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
@@ -12,17 +14,64 @@ internal sealed class Pursuit : MonoBehaviour
 {
     private const string Message = "legendarylovers.aurel.pursuit";
     private const float FloorClearance = 0.08f;
-    internal static readonly System.Type[] EnemyKinds =
+    internal enum Summon
     {
-        typeof(NutcrackerEnemyAI), typeof(FlowermanAI), typeof(SpringManAI), typeof(CrawlerAI), typeof(JesterAI)
+        Random, HoardingBug, Feiopar, Masked, Thumper, BunkerSpider, Bracken,
+        Butler, Nutcracker, Maneater, CoilHead, Jester
+    }
+
+    // Easier kills are more common. Factor in exposure during melee, ranged
+    // attacks and death effects as well as HP. The last two cannot be killed.
+    private static readonly Dictionary<System.Type, (Summon choice, int weight)> SummonWeights = new()
+    {
+        [typeof(HoarderBugAI)] = (Summon.HoardingBug, 18),
+        [typeof(PumaAI)] = (Summon.Feiopar, 15),
+        [typeof(MaskedPlayerEnemy)] = (Summon.Masked, 14),
+        [typeof(CrawlerAI)] = (Summon.Thumper, 12),
+        [typeof(SandSpiderAI)] = (Summon.BunkerSpider, 10),
+        [typeof(FlowermanAI)] = (Summon.Bracken, 8),
+        [typeof(ButlerEnemyAI)] = (Summon.Butler, 7),
+        [typeof(NutcrackerEnemyAI)] = (Summon.Nutcracker, 6),
+        [typeof(CaveDwellerAI)] = (Summon.Maneater, 5),
+        [typeof(SpringManAI)] = (Summon.CoilHead, 3),
+        [typeof(JesterAI)] = (Summon.Jester, 2)
     };
+    internal static IEnumerable<System.Type> EnemyKinds => SummonWeights.Keys;
+    private static ConfigEntry<Summon> summon;
+
+    internal static void Configure(ConfigFile config)
+    {
+        summon = config.Bind("Chase", "Summon", Summon.Random,
+            "Host only. Choose LL's pursuer or use Random for weighted odds. Maneater transforms into an adult " +
+            "and HoardingBug is enraged. If the selected enemy is unavailable, LL rolls among loaded enemies.");
+    }
+
+    private EnemyAI pursuer;
     private PlayerControllerB target;
     private ulong clientId;
     private Transform insideDoor;
     private Transform outsideDoor;
+    private Vector3 doorApproach;
     private Vector3 landing;
     private float stalledSeconds;
     private bool checkingDeparture;
+    private float waitingForKill;
+
+    // These two kill routines attach a body after the player is already dead,
+    // without setting EnemyAI.inSpecialAnimation.
+    private static readonly AccessTools.FieldRef<CaveDwellerAI, bool> ManeaterKilling =
+        AccessTools.FieldRefAccess<CaveDwellerAI, bool>("inKillAnimation");
+    private static readonly AccessTools.FieldRef<JesterAI, bool> JesterKilling =
+        AccessTools.FieldRefAccess<JesterAI, bool>("inKillAnimation");
+
+    internal bool InKillAnimation => pursuer switch
+    {
+        CaveDwellerAI maneater => ManeaterKilling(maneater),
+        JesterAI jester => JesterKilling(jester),
+        MaskedPlayerEnemy masked => masked.inSpecialAnimation,
+        FlowermanAI bracken => bracken.inKillAnimation,
+        _ => false
+    };
 
     internal static void Spawn(PlayerControllerB player)
     {
@@ -30,14 +79,15 @@ internal sealed class Pursuit : MonoBehaviour
         if (round == null || !round.IsServer)
             return;
 
-        EnemyType type = ChooseEnemy();
+        EnemyType type = ChooseEnemy(summon.Value);
         var inside = RoundManager.FindMainEntranceScript();
         var outside = RoundManager.FindMainEntranceScript(getOutsideEntrance: true);
         if (type == null || inside == null || outside == null ||
             inside.entranceId != 0 || outside.entranceId != 0 ||
             inside.isEntranceToBuilding || !outside.isEntranceToBuilding ||
             inside.entrancePoint == null || outside.entrancePoint == null ||
-            !TrySpawnPoint(round, type, player, inside.entrancePoint.position, out Vector3 point, out float offset))
+            !TrySpawnPoint(round, type, player, inside.entrancePoint.position, out Vector3 point, out float offset,
+                out Vector3 approach))
         {
             Debug.LogWarning("LEGENDARY LOVERS could not find an enemy or a navigable facility with a main entrance.");
             return;
@@ -52,25 +102,43 @@ internal sealed class Pursuit : MonoBehaviour
         var pursuit = Attach(enemy, player);
         pursuit.insideDoor = inside.entrancePoint;
         pursuit.outsideDoor = outside.entrancePoint;
+        pursuit.doorApproach = approach;
         pursuit.WatchDeparture(enemy);
         pursuit.Sync(enemy);
         Debug.Log($"LEGENDARY LOVERS spawned {type.enemyName} at {point} to pursue player {player.playerClientId}.");
     }
 
-    private static EnemyType ChooseEnemy()
+    private static EnemyType ChooseEnemy(Summon selected)
     {
-        // Look beyond this moon's spawn table. Give each AI one entry regardless of rarity.
-        var choices = new List<EnemyType>(EnemyKinds.Length);
-        var remaining = new HashSet<System.Type>(EnemyKinds);
+        // Count each loaded AI once, independent of moon rarity and duplicate prefabs.
+        var available = new Dictionary<System.Type, EnemyType>();
+        int totalWeight = 0;
         foreach (EnemyType type in Resources.FindObjectsOfTypeAll<EnemyType>())
         {
-            if (type.enemyPrefab != null && type.enemyPrefab.TryGetComponent(out EnemyAI ai)
-                && remaining.Remove(ai.GetType()))
-                choices.Add(type);
-            if (remaining.Count == 0)
+            if (type.enemyPrefab == null || !type.enemyPrefab.TryGetComponent(out EnemyAI ai))
+                continue;
+            var kind = ai.GetType();
+            if (!SummonWeights.TryGetValue(kind, out var entry) || !available.TryAdd(kind, type))
+                continue;
+            if (entry.choice == selected)
+                return type;
+            totalWeight += entry.weight;
+            if (available.Count == SummonWeights.Count)
                 break;
         }
-        return choices.Count == 0 ? null : choices[Random.Range(0, choices.Count)];
+        if (selected != Summon.Random)
+            Debug.LogWarning($"LEGENDARY LOVERS could not find {selected}. Rolling among loaded pursuers.");
+        if (totalWeight == 0)
+            return null;
+
+        int roll = Random.Range(0, totalWeight);
+        foreach (var (kind, type) in available)
+        {
+            roll -= SummonWeights[kind].weight;
+            if (roll < 0)
+                return type;
+        }
+        return null;
     }
 
     // A NavMesh polygon can sit slightly below the collision floor. Reject large
@@ -105,14 +173,16 @@ internal sealed class Pursuit : MonoBehaviour
     }
 
     private static bool TrySpawnPoint(RoundManager round, EnemyType type, PlayerControllerB player,
-        Vector3 door, out Vector3 point, out float offset)
+        Vector3 door, out Vector3 point, out float offset, out Vector3 approach)
     {
         point = default;
         offset = 0f;
+        approach = default;
         var agent = type.enemyPrefab.GetComponentInChildren<NavMeshAgent>();
         int mask = round.GetLayermaskForEnemySizeLimit(type, true, agent.areaMask);
         if (!NavMesh.SamplePosition(door, out var entrance, 4f, mask))
             return false;
+        approach = entrance.position;
 
         // Outside, every chase goes through the same door. Maximize the indoor leg.
         Vector3 origin = player.isInsideFactory ? player.transform.position : door;
@@ -137,11 +207,16 @@ internal sealed class Pursuit : MonoBehaviour
     {
         // This extra spawn never consumed any of the moon's enemy power budget.
         enemy.removedPowerLevel = true;
-        // These enemies appear on open ground, without a vent to climb out of.
-        enemy.timeSinceSpawn = enemy.exitVentAnimationTime + 0.005f * RoundManager.Instance.numberOfEnemiesInScene + 1f;
+        // A Masked has a long stand-up animation. Let it finish before the
+        // agent starts running. The other summons don't need a vent delay.
+        if (enemy is not MaskedPlayerEnemy)
+            enemy.timeSinceSpawn = enemy.exitVentAnimationTime + 0.005f * RoundManager.Instance.numberOfEnemiesInScene + 1f;
         var pursuit = enemy.gameObject.AddComponent<Pursuit>();
+        pursuit.pursuer = enemy;
         pursuit.target = player;
         pursuit.clientId = player.actualClientId;
+        enemy.targetPlayer = player;
+        SnapSpiderBody(enemy, enemy.transform.position);
         // Attach runs once per pursuer, on the host and each client. Later warps reuse it.
         if (player == StartOfRound.Instance.localPlayerController)
         {
@@ -151,20 +226,56 @@ internal sealed class Pursuit : MonoBehaviour
         return pursuit;
     }
 
-    internal static bool TryGet(EnemyAI enemy, out Pursuit pursuit)
-    {
-        if (!enemy.TryGetComponent(out pursuit))
-            return false;
-        var player = pursuit.target;
-        if (!enemy.isEnemyDead && player != null && player.isPlayerControlled &&
-            !player.isPlayerDead && player.actualClientId == pursuit.clientId)
-            return true;
+    private bool IsAlive => pursuer != null && pursuer.IsSpawned && !pursuer.isEnemyDead;
+    private bool HasOriginalTarget => target != null && target.actualClientId == clientId;
+    internal bool IsChasing => IsAlive && HasOriginalTarget && target.isPlayerControlled && !target.isPlayerDead;
 
-        Destroy(pursuit);
-        return false;
+    internal static bool TryGet(EnemyAI enemy, out Pursuit pursuit) =>
+        enemy.TryGetComponent(out pursuit) && pursuit.IsChasing;
+
+    // Let a kill finish and release its victim before removing the enemy.
+    private void LateUpdate()
+    {
+        if (!IsAlive)
+        {
+            Destroy(this);
+            return;
+        }
+
+        // Keep the marker on clients until despawn so the AI never goes back to roaming.
+        if (!pursuer.IsServer || IsChasing)
+            return;
+
+        if (HasOriginalTarget && target.isPlayerDead && InKillAnimation && waitingForKill < 5f)
+        {
+            waitingForKill += Time.deltaTime;
+            return;
+        }
+
+        try
+        {
+            // Disconnects also retire the summon, without a death effect.
+            if (HasOriginalTarget && target.isPlayerDead)
+                LoverRuntime.SpawnPoof(transform.position + Vector3.up * (pursuer.agent.height * 0.5f));
+        }
+        finally
+        {
+            // The Nutcracker's shotgun is a separate network object.
+            if (pursuer is NutcrackerEnemyAI nutcracker && nutcracker.gun != null &&
+                nutcracker.gun.isHeldByEnemy && nutcracker.gun.IsSpawned)
+                nutcracker.gun.NetworkObject.Despawn();
+            pursuer.NetworkObject.Despawn();
+        }
     }
 
     internal PlayerControllerB Target => target;
+
+    private void OnDisable()
+    {
+        // Despawning after the target dies or disconnects skips KillEnemy.
+        if (pursuer is ButlerEnemyAI butler && !butler.isEnemyDead)
+            PursuitAudio.StopButlerTheme(butler);
+    }
 
     internal void Navigate(EnemyAI enemy)
     {
@@ -179,19 +290,20 @@ internal sealed class Pursuit : MonoBehaviour
         bool targetOutside = !target.isInsideFactory;
         if (enemy.isOutside != targetOutside)
         {
-            var door = enemy.isOutside ? outsideDoor : insideDoor;
             var exit = enemy.isOutside ? insideDoor : outsideDoor;
-            if (door == null || exit == null ||
-                !NavMesh.SamplePosition(door.position, out var approach, 4f, agent.areaMask))
+            if (exit == null)
                 return;
 
-            if (Vector3.Distance(enemy.transform.position, approach.position) > 1.25f)
+            if (Vector3.Distance(enemy.transform.position, doorApproach) > 1.25f)
             {
-                SetDestination(enemy, approach.position);
+                SetDestination(enemy, doorApproach);
                 return;
             }
             if (enemy.stunNormalizedTimer > 0f || !TryPlace(enemy, exit.position, targetOutside))
                 return;
+            // Return to the actual walkable landing. Sampling the door again
+            // can select the ground below the raised entrance on Experimentation.
+            doorApproach = enemy.transform.position - Vector3.up * agent.baseOffset;
         }
 
         if (NavMesh.SamplePosition(target.transform.position, out var goal, 8f, agent.areaMask))
@@ -216,9 +328,21 @@ internal sealed class Pursuit : MonoBehaviour
         if (enemy.isOutside != outside)
             enemy.SetEnemyOutside(outside);
         enemy.serverPosition = enemy.transform.position;
+        SnapSpiderBody(enemy, enemy.serverPosition);
         WatchDeparture(enemy);
         Sync(enemy);
         return true;
+    }
+
+    // A spider's visible body follows its own path, separate from the agent.
+    // Leaving any of these points behind makes it crawl through the map on a warp.
+    private static void SnapSpiderBody(EnemyAI enemy, Vector3 position)
+    {
+        if (enemy is not SandSpiderAI spider)
+            return;
+        spider.meshContainer.position = spider.meshContainerPosition = position;
+        spider.meshContainerTarget = spider.meshContainerServerPosition = position;
+        spider.navigateToPositionTarget = position;
     }
 
     private void WatchDeparture(EnemyAI enemy)
@@ -300,5 +424,6 @@ internal sealed class Pursuit : MonoBehaviour
         if (enemy.isOutside != outside)
             enemy.SetEnemyOutside(outside);
         enemy.transform.position = enemy.serverPosition = position;
+        SnapSpiderBody(enemy, position);
     }
 }
